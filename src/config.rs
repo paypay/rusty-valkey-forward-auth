@@ -76,7 +76,6 @@ impl RVFAConfig {
             anyhow::bail!("TOKEN_SALT must be set (generate one with `openssl rand -hex 32`)");
         }
 
-        // Normalize empty ADMIN_API_KEY to None.
         if let Some(key) = &config.admin_api_key
             && key.trim().is_empty()
         {

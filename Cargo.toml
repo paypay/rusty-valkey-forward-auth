@@ -1,33 +1,33 @@
 [package]
 name = "rusty-valkey-forward-auth"
-version = "0.1.1"
+version = "0.2.1"
 edition = "2024"
 
 [dependencies]
-tokio = { version = "1.50", features = ["full"] }
+tokio = { version = "1.54", features = ["full"] }
 tower = { version = "0.5.3", features = ["full"] }
-tower-http = { version = "0.6.8", features = ["full"] }
+tower-http = { version = "0.7", features = ["cors", "fs", "timeout", "trace", "set-header"] }
 fred = { version = "10.1", features = ["i-scripts", "enable-rustls"] }
-confique = { version = "0.4", features = ["toml"] }
-anyhow = "1.0.102"
-time = { version = "0.3.47", features = ["formatting"] }
-axum = { version = "0.8.8", features = ["macros", "json"] }
+confique = { version = "0.5", features = ["toml"] }
+anyhow = "1.0.105"
+time = { version = "0.3.55", features = ["formatting"] }
+axum = { version = "0.8.9", features = ["macros", "json"] }
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0.149"
-utoipa = { version = "5.4", features = ["axum_extras"] }
-utoipa-scalar = { version = "0.3", features = ["axum"] }
+serde_json = "1.0.154"
+utoipa = { version = "6", features = ["axum_extras"] }
+utoipa-scalar = { version = "0.4", features = ["axum"] }
 rand = { version = "0.10", default-features = false, features = [
   "std",
   "sys_rng",
 ] }
 tracing = "0.1.44"
-blake3 = "1.8.3"
+blake3 = "1.8.8"
 hex = "0.4"
-tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt"] }
-http = "1.4.0"
-base64 = "0.22"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+http = "1.5.0"
+base64 = "0.23"
 tower-helmet = "0.3"
-tower-oauth2-resource-server = "0.11.1"
+tower-oauth2-resource-server = "0.13"
 
 [dev-dependencies]
-serial_test = "3.4.0"
+serial_test = "4"

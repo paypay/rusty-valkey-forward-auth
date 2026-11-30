@@ -6,10 +6,10 @@ use crate::{
 use anyhow::Context;
 use axum::body::Body;
 use axum::extract::{Extension, Path, State};
-use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get};
+use axum::routing::{any, delete, get};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -85,14 +85,8 @@ fn build_router(
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .route("/frontend/config", get(frontend_config))
-        .route(
-            "/forward-auth",
-            get(forward_auth)
-                .post(forward_auth)
-                .put(forward_auth)
-                .delete(forward_auth)
-                .options(forward_auth),
-        )
+        // Accept every method: proxies like Envoy forward the original one.
+        .route("/forward-auth", any(forward_auth))
         .merge(Scalar::with_url("/docs", openapi));
 
     let auth_state = state.auth.clone();
@@ -177,12 +171,25 @@ fn build_router(
                 .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
                 .on_response(DefaultOnResponse::new().level(Level::INFO)),
         )
+        .layer(page_helmet_layer())
         .with_state(state);
 
     match cors_layer {
         Some(layer) => router.layer(layer),
         None => router,
     }
+}
+
+/// Security headers for everything served (SPA, `/docs`, health, forward-auth).
+/// The strict default CSP and cross-origin embedder policy are dropped here because
+/// they would break the Scalar docs page and the OIDC flows of the SPA; the JSON API
+/// routes keep the full defaults through their own layer.
+fn page_helmet_layer() -> HelmetLayer {
+    let mut layer = HelmetLayer::with_defaults();
+    layer
+        .remove(header::CONTENT_SECURITY_POLICY)
+        .remove(HeaderName::from_static("cross-origin-embedder-policy"));
+    layer
 }
 
 fn cors_layer_from_config(config: &CorsConfig) -> anyhow::Result<Option<CorsLayer>> {
@@ -594,6 +601,27 @@ async fn list_my_tokens(
 }
 
 const MAX_DESCRIPTION_LENGTH: usize = 256;
+const MAX_SUBJECT_LENGTH: usize = 256;
+
+/// The subject is echoed in the `X-Authenticated-User` header, so it must be a valid,
+/// reasonably short header value without control characters.
+fn validate_subject(subject: &str) -> Result<(), ApiError> {
+    if subject.is_empty() {
+        return Err(ApiError::bad_request("subject must not be empty"));
+    }
+    if subject.len() > MAX_SUBJECT_LENGTH {
+        return Err(ApiError::bad_request(format!(
+            "subject exceeds {} bytes",
+            MAX_SUBJECT_LENGTH
+        )));
+    }
+    if subject.chars().any(char::is_control) || HeaderValue::from_str(subject).is_err() {
+        return Err(ApiError::bad_request(
+            "subject contains unsupported characters",
+        ));
+    }
+    Ok(())
+}
 
 async fn create_token_for_subject(
     state: &AppState,
@@ -601,9 +629,9 @@ async fn create_token_for_subject(
     description: Option<String>,
 ) -> Result<CreateTokenResponse, ApiError> {
     let subject = subject.trim();
-    if subject.is_empty() {
-        warn!("attempted to create token with empty subject");
-        return Err(ApiError::bad_request("subject must not be empty"));
+    if let Err(err) = validate_subject(subject) {
+        warn!("rejected token creation for invalid subject");
+        return Err(err);
     }
 
     const TOKEN_LENGTH: usize = 32; // 256 bits
@@ -890,12 +918,20 @@ async fn delete_my_token(
 }
 
 #[utoipa::path(
-    method(get, head, post, put, delete, options),
+    method(get, head, post, put, patch, delete, options),
     path = "/forward-auth",
     tag = "forward-auth",
     responses(
-        (status = 204, description = "Token accepted"),
-        (status = 401, body = ApiErrorBody)
+        (
+            status = 204,
+            description = "Token accepted",
+            headers(
+                ("X-Authenticated-User" = String, description = "Subject owning the token"),
+                ("X-Authenticated-Token-Id" = String, description = "Hashed identifier of the token")
+            )
+        ),
+        (status = 401, body = ApiErrorBody),
+        (status = 403, body = ApiErrorBody)
     )
 )]
 async fn forward_auth(
@@ -931,11 +967,20 @@ async fn forward_auth(
         "forward-auth accepted token"
     );
 
+    // Subjects stored before validation existed may not be valid header values.
+    let user_header = HeaderValue::from_str(&sub).map_err(|_| {
+        warn!(
+            token_id = token_hash.as_str(),
+            "forward-auth subject is not a valid header value"
+        );
+        ApiError::forbidden("subject cannot be forwarded")
+    })?;
+
     Response::builder()
         .status(StatusCode::NO_CONTENT)
-        .header("X-Authenticated-User", sub.as_str())
+        .header("X-Authenticated-User", user_header.clone())
         .header("X-Authenticated-Token-Id", token_hash.as_str())
-        .header("X-User-ID", sub.as_str()) // header for agentgateway
+        .header("X-User-ID", user_header) // header for agentgateway
         .body(Body::empty())
         .map_err(|_| ApiError::internal("failed to build response"))
 }
@@ -1624,8 +1669,25 @@ mod tests {
         let response = forward_auth(State(state), headers).await.expect("auth ok");
 
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            response.headers().get("X-Authenticated-User").unwrap(),
+            sub.as_str()
+        );
+        assert_eq!(
+            response.headers().get("X-Authenticated-Token-Id").unwrap(),
+            hash.as_str()
+        );
 
         cleanup_token(&client, &hash, &sub).await;
+    }
+
+    #[test]
+    fn validate_subject_rejects_unsafe_values() {
+        assert!(validate_subject("alice@example.org").is_ok());
+        assert!(validate_subject("").is_err());
+        assert!(validate_subject("bad\r\nX-Admin: 1").is_err());
+        assert!(validate_subject("tab\tsub").is_err());
+        assert!(validate_subject(&"a".repeat(MAX_SUBJECT_LENGTH + 1)).is_err());
     }
 
     #[tokio::test]
@@ -1672,7 +1734,7 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn forward_auth_accepts_get_and_post_methods() {
+    async fn forward_auth_accepts_any_method() {
         use tower::ServiceExt;
 
         let client = setup_test_client().await;
@@ -1689,43 +1751,57 @@ mod tests {
             .expect("store token");
 
         let auth_value = format!("bearer {}", token);
+        let methods = [
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ];
 
-        let get_response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri("/forward-auth")
-                    .header(header::AUTHORIZATION, &auth_value)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .expect("GET request failed");
+        for method in methods {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method.clone())
+                        .uri("/forward-auth")
+                        .header(header::AUTHORIZATION, &auth_value)
+                        .body(Body::from("ignored body"))
+                        .unwrap(),
+                )
+                .await
+                .expect("request failed");
+            assert_eq!(
+                response.status(),
+                StatusCode::NO_CONTENT,
+                "{method} with a valid token should return 204"
+            );
+            assert_eq!(
+                response.headers().get("X-Authenticated-User").unwrap(),
+                sub.as_str()
+            );
+            assert_eq!(response.headers().get("X-User-ID").unwrap(), sub.as_str());
 
-        assert_eq!(
-            get_response.status(),
-            StatusCode::NO_CONTENT,
-            "GET /forward-auth should return 204"
-        );
-
-        let post_response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/forward-auth")
-                    .header(header::AUTHORIZATION, &auth_value)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .expect("POST request failed");
-
-        assert_eq!(
-            post_response.status(),
-            StatusCode::NO_CONTENT,
-            "POST /forward-auth should return 204"
-        );
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method.clone())
+                        .uri("/forward-auth")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .expect("request failed");
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} without a token should return 401"
+            );
+        }
 
         cleanup_token(&client, &hash, &sub).await;
     }

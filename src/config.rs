@@ -190,13 +190,7 @@ impl FrontendConfig {
             self.docs_html = Some(html);
         }
 
-        self.docs_html = self.docs_html.take().and_then(|html| {
-            if html.trim().is_empty() {
-                None
-            } else {
-                Some(html)
-            }
-        });
+        self.docs_html = self.docs_html.take().filter(|html| !html.trim().is_empty());
 
         let docs_path_trimmed = self.api_docs_path.trim();
         if docs_path_trimmed.is_empty() {

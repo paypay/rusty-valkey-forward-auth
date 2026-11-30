@@ -1,4 +1,4 @@
-FROM rust:1.94-slim AS backend-build
+FROM rust:1.100.0-slim AS backend-build
 
 WORKDIR /srv/app
 

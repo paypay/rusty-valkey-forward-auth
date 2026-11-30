@@ -31,8 +31,6 @@ Notably, tokens do not expire. There is no rate limiting or brute-force protecti
 
 ## Deployment
 
-**Upgrading from 0.1.x:** `TOKEN_SALT` (or `token_salt` in `settings.toml`) must now be set explicitly. Reuse the salt the running deployment already uses to keep existing tokens valid. Changing it invalidates stored tokens and requires reissuing them. For new deployments, generate a unique salt.
-
 ### Kubernetes (Helm)
 
 Add the Helm repository:
@@ -98,9 +96,9 @@ valkey_url = "redis://localhost:6379"
 # valkey_username = "your-username"  # Optional
 # valkey_password = "your-password"  # Optional
 
-# Required unless TOKEN_SALT is set. Generate with `openssl rand -hex 32`.
-# Keep this secret and consistent across deployments.
-# token_salt = "your-64-character-hex-salt"
+# Token hashing salt (32 bytes hex-encoded, 64 characters)
+# IMPORTANT: Keep this secret and consistent across deployments
+# token_salt = "................................."  # 64 hex chars
 
 # Static files directory (optional, defaults to frontend/dist)
 # static_dir = "frontend/dist"
@@ -115,7 +113,7 @@ enabled = false
 issuer_url = "https://your-oauth-provider"
 # OR: jwks_url = "https://your-jwks-endpoint"
 # tenant_id = "your-tenant-id"  # Optional
-# audiences = ["api://your-app"]  # Comma-separated in env: OAUTH_AUDIENCES
+# audiences = ["api://your-app"]  # Optional
 # jwks_refresh_interval_secs = 300  # Default: 300
 
 [oauth.claims]

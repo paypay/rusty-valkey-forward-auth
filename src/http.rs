@@ -978,9 +978,9 @@ async fn forward_auth(
 
     Response::builder()
         .status(StatusCode::NO_CONTENT)
-        .header("X-Authenticated-User", user_header)
+        .header("X-Authenticated-User", user_header.clone())
         .header("X-Authenticated-Token-Id", token_hash.as_str())
-        .header("X-User-ID", sub.as_str()) // header for agentgateway
+        .header("X-User-ID", user_header) // header for agentgateway
         .body(Body::empty())
         .map_err(|_| ApiError::internal("failed to build response"))
 }
@@ -1783,6 +1783,7 @@ mod tests {
                 response.headers().get("X-Authenticated-User").unwrap(),
                 sub.as_str()
             );
+            assert_eq!(response.headers().get("X-User-ID").unwrap(), sub.as_str());
 
             let response = app
                 .clone()
